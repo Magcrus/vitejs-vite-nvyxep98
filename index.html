@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vite + React + TS</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+import React, { useState, useRef, useEffect } from "react";
+
+// FreeDAW - single-file React starter
+// Ziel: einfache, browserbasierte DAW-ähnliche Oberfläche (Transport, Tracks, Sample-Upload, Mixer, Sequencer)
+// Hinweis: Benutze diesen Code in einer modernen React-Umgebung (Vite / StackBlitz / CodeSandbox).
+// Dies ist ein minimal funktionsfähiger Prototyp — erweitere ihn schrittweise.
+
+export default function FreeDAW() {
+  const [bpm, setBpm] = useState(120);
+  const [isPlaying, setPlaying] = useState(false);
+  const [tracks, setTracks] = useState([]); // {id, name, buffer, gain, pan, steps:[]}
+  const audioCtxRef = useRef(null);
+  const schedulerRef = useRef({});
+  const startTimeRef = useRef(0);
+  const currentStepRef = useRef(0);
+  const lookahead = 0.1; // seconds
+  const scheduleAheadTime = 0.2; // seconds
+  const stepsPerBar = 16;
+
+  useEffect(() => {
+    return () => stop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function ensureAudioContext() {
+    if (!audioCtxRef.current) {
+      const C = window.AudioContext || window.webkitAudioContext;
+      audioCtxRef.current = new C();
+    }
+    return audioCtxRef.current;
+  }
+
+  async function handleFile(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const array = await file.arrayBuffer();
+    const ctx = ensureAudioContext();
+    const buffer = await ctx.decodeAudioData(array);
+    const id = Date.now().toString();
+    const newTrack = {
+      id,
+      name: file.name.replace(/\.[^/.]+$/, ""),
+      buffer,
+      gain: 0.9,
+      pan: 0,
+      steps: new Array(stepsPerBar).fill(false),
+    };
+    setTracks((t) => [...t, newTrack]);
+  }
+
+  function toggleStep(trackId, idx) {
+    setTracks((ts) =>
+      ts.map((tr) => (tr.id === trackId ? { ...tr, steps: tr.steps.map((s, i) => (i === idx ? !s : s)) } : tr))
+    );
+  }
+
+  function scheduleTrackPlay(track, time) {
+    const ctx = audioCtxRef.current;
+    const src = ctx.createBufferSource();
+    src.buffer = track.buffer;
+    const gain = ctx.createGain();
+    gain.gain.value = track.gain ?? 1;
+    const panNode = ctx.createStereoPanner();
+    panNode.pan.value = track.pan ?? 0;
+    src.connect(gain).connect(panNode).connect(ctx.destination);
+    src.start(time);
+  }
+
+  function scheduler() {
+    const ctx = audioCtxRef.current;
+    if (!ctx) return;
+    const secondsPerBeat = 60.0 / bpm;
+    const secondsPerStep = secondsPerBeat / 4; // 16 steps per bar (4 beats)
+    while (schedulerRef.current.nextNoteTime < ctx.currentTime + scheduleAheadTime) {
+      // schedule notes for the current step
+      const step = currentStepRef.current % stepsPerBar;
+      const time = schedulerRef.current.nextNoteTime;
+      tracks.forEach((tr) => {
+        if (tr.steps[step]) scheduleTrackPlay(tr, time);
+      });
+      // advance
+      schedulerRef.current.nextNoteTime += secondsPerStep;
+      currentStepRef.current = (currentStepRef.current + 1) % stepsPerBar;
+    }
+  }
+
+  function play() {
+    const ctx = ensureAudioContext();
+    if (isPlaying) return;
+    setPlaying(true);
+    currentStepRef.current = 0;
+    schedulerRef.current.nextNoteTime = ctx.currentTime + 0.05;
+    schedulerRef.current.interval = setInterval(scheduler, lookahead * 1000);
+  }
+
+  function stop() {
+    setPlaying(false);
+    if (schedulerRef.current.interval) clearInterval(schedulerRef.current.interval);
+    schedulerRef.current = {};
+    currentStepRef.current = 0;
+  }
+
+  function removeTrack(id) {
+    setTracks((t) => t.filter((tr) => tr.id !== id));
+  }
+
+  function updateTrackParam(id, field, value) {
+    setTracks((ts) => ts.map((tr) => (tr.id === id ? { ...tr, [field]: value } : tr)));
+  }
+
+  return (
+    <div className="min-h-screen p-6 bg-gray-50">
+      <div className="max-w-5xl mx-auto">
+        <h1 className="text-3xl font-bold mb-4">FreeDAW — Starter</h1>
+
+        <section className="mb-6 p-4 bg-white rounded shadow">
+          <div className="flex items-center gap-4">
+            <button
+              className="px-4 py-2 rounded bg-green-500 text-white"
+              onClick={() => (isPlaying ? stop() : play())}
+            >
+              {isPlaying ? "Stop" : "Play"}
+            </button>
+            <label className="flex items-center gap-2">
+              BPM
+              <input
+                type="number"
+                value={bpm}
+                onChange={(e) => setBpm(Number(e.target.value))}
+                className="w-20 border rounded px-2"
+              />
+            </label>
+            <label className="flex items-center gap-2">
+              Sample hochladen
+              <input type="file" accept="audio/*" onChange={handleFile} />
+            </label>
+          </div>
+        </section>
+
+        <section className="mb-6">
+          <div className="grid gap-4">
+            {tracks.length === 0 && (
+              <div className="p-4 bg-white rounded shadow text-gray-600">Noch keine Tracks — lade eine Audiodatei hoch.</div>
+            )}
+
+            {tracks.map((tr) => (
+              <div key={tr.id} className="p-4 bg-white rounded shadow">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <strong>{tr.name}</strong>
+                    <div className="text-sm text-gray-500">Gain: {Number(tr.gain).toFixed(2)} | Pan: {Number(tr.pan).toFixed(2)}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button className="px-3 py-1 border rounded" onClick={() => removeTrack(tr.id)}>
+                      Entfernen
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 md:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-xs">Gain</label>
+                    <input
+                      type="range"
+                      min="0"
+                      max="2"
+                      step="0.01"
+                      value={tr.gain}
+                      onChange={(e) => updateTrackParam(tr.id, "gain", Number(e.target.value))}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs">Pan</label>
+                    <input
+                      type="range"
+                      min="-1"
+                      max="1"
+                      step="0.01"
+                      value={tr.pan}
+                      onChange={(e) => updateTrackParam(tr.id, "pan", Number(e.target.value))}
+                    />
+                  </div>
+
+                  <div className="md:col-span-2">
+                    <label className="block text-xs">Sequencer (16 Steps)</label>
+                    <div className="flex gap-1 mt-2">
+                      {tr.steps.map((s, i) => (
+                        <button
+                          key={i}
+                          onClick={() => toggleStep(tr.id, i)}
+                          className={`w-8 h-8 rounded ${s ? "bg-blue-600 text-white" : "bg-gray-200"}`}
+                        >
+                          {i + 1}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="p-4 bg-white rounded shadow">
+          <h2 className="font-semibold mb-2">Tipps & Roadmap</h2>
+          <ul className="list-disc pl-5 text-sm text-gray-700">
+            <li>Dies ist ein Prototyp: füge loop-start/loop-end, sample-slicing, timestretching hinzu.</li>
+            <li>Erweiterungen: MIDI-Eingang (Web MIDI API), Aufnahme (MediaRecorder), Export (OfflineAudioContext).</li>
+            <li>Deployment: nutze StackBlitz / CodeSandbox / Replit für schnelles Prototyping.</li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  );
+}
